@@ -10,6 +10,7 @@ from pathlib import Path
 from urllib.parse import parse_qsl
 from html import escape
 from decimal import Decimal, ROUND_HALF_UP
+from datetime import datetime, timezone, timedelta
 from typing import Optional, Dict, List
 
 from aiohttp import web, ClientSession, ClientTimeout
@@ -62,6 +63,11 @@ BONUS_CHANNEL_URL = os.getenv("BONUS_CHANNEL_URL", "https://t.me/HEUPO_BOOST_CHA
 BONUS_CHANNEL_USERNAME = os.getenv("BONUS_CHANNEL_USERNAME", "HEUPO_BOOST_CHANNEL")
 REFERRAL_BONUS = float(os.getenv("REFERRAL_BONUS", "0.20"))
 BOT_USERNAME = os.getenv("BOT_USERNAME", "HEUPO_BOOST_bot")
+
+# Установка часового пояса для логов (Москва)
+MSK = timezone(timedelta(hours=3))
+def now_msk():
+    return datetime.now(MSK).strftime("%d.%m.%Y %H:%M:%S")
 
 bot = Bot(BOT_TOKEN)
 dp = Dispatcher()
@@ -309,8 +315,11 @@ async def execute_provider_order(user_id, item, link, quantity, comments=None, a
     net = str(item.get("network", "—"))
     icon = tg_icon(net)
 
+    # --- Уведомление админу об УСПЕШНОМ заказе ---
     admin_text = (
-        "🛒 <b>Новый заказ</b>\n━━━━━━━━━━━━━━━━━━━━\n"
+        "🛒 <b>Новый заказ (Успешно)</b>\n"
+        f"🕒 <i>{now_msk()}</i>\n"
+        "━━━━━━━━━━━━━━━━━━━━\n"
         f"👤 {name} ({uname})\n🆔 <code>{user_id}</code>\n"
         f"{icon} {escape(net)}\n📁 {escape(str(item.get('category', '—')))}\n"
         f"⚙️ {escape(str(item.get('name')))} [#{service_id}]\n"
@@ -1033,8 +1042,29 @@ async def cb_order_confirm(c: types.CallbackQuery, state: FSMContext):
             parse_mode="HTML",
         )
     except Exception as exc:
+        error_msg = str(exc)
+        
+        # --- Уведомление админу об ОШИБКЕ ---
+        try:
+            admin_err_text = (
+                "⚠️ <b>Ошибка при заказе!</b>\n"
+                f"🕒 <i>{now_msk()}</i>\n"
+                "━━━━━━━━━━━━━━━━━━━━\n"
+                f"👤 {escape(c.from_user.full_name)} (@{escape(c.from_user.username or '—')})\n"
+                f"🆔 <code>{uid}</code>\n"
+                f"⚙️ Услуга: <b>{escape(str(item.get('name')))}</b> [#{item['service']}]\n"
+                f"🔗 Ссылка: <code>{escape(link)}</code>\n"
+                f"📊 Количество: <code>{qty}</code>\n"
+                f"💰 Сумма: <b>{format_money(order_cost(item['rate'], qty))}</b>\n"
+                f"❌ Ошибка: <code>{escape(error_msg)}</code>\n\n"
+                f"#id{uid} #error"
+            )
+            await bot.send_message(ADMIN_CHAT_ID, admin_err_text, parse_mode="HTML")
+        except Exception as e:
+            log.error(f"Не удалось отправить уведомление об ошибке админу: {e}")
+
         await c.message.edit_text(
-            f"❌ <b>Ошибка:</b> {escape(str(exc))}\n\nСредства возвращены.",
+            f"❌ <b>Ошибка:</b> {escape(error_msg)}\n\nСредства возвращены.",
             reply_markup=main_menu_kb(),
             parse_mode="HTML",
         )
