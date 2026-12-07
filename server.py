@@ -1061,10 +1061,10 @@ async def cb_order_confirm(c: types.CallbackQuery, state: FSMContext):
             )
             await bot.send_message(ADMIN_CHAT_ID, admin_err_text, parse_mode="HTML")
         except Exception as e:
-            log.error(f"Не удалось отправить уведомление об ошибке админу: {e}")
+            log.error(f"Не удалось отправить уведомление об ошибке админу, свяжитесь с ним и передайте: {e}")
 
         await c.message.edit_text(
-            f"❌ <b>Ошибка:</b> {escape(error_msg)}\n\nСредства возвращены.",
+            "❌ <b>Не удалось создать заказ.</b>\n\nАдминистратор получил ошибку\nСредства возвращены на ваш баланс.",
             reply_markup=main_menu_kb(),
             parse_mode="HTML",
         )
