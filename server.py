@@ -263,6 +263,82 @@ async def sheets(action: str, **fields):
         return result
 
 
+async def execute_provider_order(user_id, item, link, quantity, comments=None, answer_number=None):
+    service_id = str(item["service"])
+    charge = order_cost(item["rate"], quantity)
+    if charge <= 0:
+        raise ValueError("Некорректная сумма")
+
+    charged = await sheets("charge", user_id=user_id, amount=charge, comment=f"Заказ #{service_id}")
+    if http is None:
+        await sheets("refund", user_id=user_id, amount=charge, comment="Возврат")
+        raise RuntimeError("API недоступен")
+
+    params = {
+        "action": "add", "service": service_id, "link": link,
+        "quantity": str(quantity), "key": TWIBOOST_API_KEY,
+    }
+    if comments:
+        params["comments"] = comments
+    if answer_number:
+        params["answer_number"] = str(answer_number)
+
+    try:
+        async with http.get("https://twiboost.com/api/v2", params=params, timeout=ClientTimeout(total=35)) as r:
+            data = json.loads(await r.text())
+    except Exception:
+        log.exception("Twiboost error %s", user_id)
+        raise RuntimeError("Статус заказа уточняется у поставщика.")
+
+    pid = data.get("order")
+    if pid is None:
+        err = str(data.get("error", "Отказ"))
+        await sheets("refund", user_id=user_id, amount=charge, comment=f"Возврат: {service_id}")
+        raise RuntimeError(f"Поставщик отклонил: {err}")
+
+    pid = str(pid)
+    new_balance = float(charged.get("balance", 0))
+
+    try:
+        chat = await bot.get_chat(user_id)
+        name = escape(chat.first_name or "Пользователь")
+        uname = f"@{chat.username}" if chat.username else "не указан"
+    except Exception:
+        name, uname = "Пользователь", "не указан"
+
+    net = str(item.get("network", "—"))
+    icon = tg_icon(net)
+
+    admin_text = (
+        "🛒 <b>Новый заказ</b>\n━━━━━━━━━━━━━━━━━━━━\n"
+        f"👤 {name} ({uname})\n🆔 <code>{user_id}</code>\n"
+        f"{icon} {escape(net)}\n📁 {escape(str(item.get('category', '—')))}\n"
+        f"⚙️ {escape(str(item.get('name')))} [#{service_id}]\n"
+        f"🔗 <code>{escape(link)}</code>\n📊 <code>{quantity}</code>\n"
+        f"💰 <code>{format_money(charge)}</code>\n🧾 <code>#{pid}</code>\n\n#id{user_id}"
+    )
+    try:
+        await bot.send_message(ADMIN_CHAT_ID, admin_text, parse_mode="HTML")
+    except Exception:
+        pass
+
+    receipt = (
+        "💎 <b>Заказ оформлен!</b>\n━━━━━━━━━━━━━━━━━━━━\n"
+        f"{icon} {escape(net)}\n📁 {escape(str(item.get('category', '—')))}\n"
+        f"⚙️ {escape(str(item.get('name')))}\n🔗 <code>{escape(link)}</code>\n"
+        f"📊 <code>{quantity} шт.</code>\n━━━━━━━━━━━━━━━━━━━━\n"
+        f"💰 <code>{format_money(charge)}</code>\n"
+        f"💳 <b>{format_money(new_balance)}</b>\n🧾 <code>#{pid}</code>\n\n"
+        "<i>Заказ запущен!</i>"
+    )
+    try:
+        await bot.send_message(user_id, receipt, parse_mode="HTML")
+    except Exception:
+        pass
+
+    return {"provider_id": pid, "new_balance": new_balance, "charge": charge}
+
+
 async def check_channel_subscription(user_id: int) -> bool:
     try:
         member = await bot.get_chat_member(BONUS_CHANNEL_ID, user_id)
@@ -495,7 +571,6 @@ async def cb_check_sub(c: types.CallbackQuery, state: FSMContext):
 
     await c.answer("✅ Подписка подтверждена!")
 
-    # --- Начисление реферального бонуса ---
     try:
         res = await sheets("referral_reward", referral_id=uid, amount=REFERRAL_BONUS)
         log.info("referral_reward(%s) -> %s", uid, res)
